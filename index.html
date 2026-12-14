@@ -219,7 +219,7 @@ $('#pdf').onclick = async () => {
     render(); btn.disabled = false; btn.textContent = '📄';
   }
 };
-let saveT; function save() { book.updated = Date.now(); clearTimeout(saveT); saveT = setTimeout(() => saveBook(book), 300); }
+let saveT; function save() { book.updated = Date.now(); clearTimeout(saveT); saveT = setTimeout(() => saveBook(book), 1000); }
 addEventListener('pagehide', () => book && saveBook(book));
 
 function fit() {
@@ -245,7 +245,7 @@ function render(p = page(), target = cv.getContext('2d'), px = cv.width) {
   if (cur && !cur.erasing && p === page()) drawStroke(cur);
 }
 function line(a, b, c, d) { ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c, d); ctx.stroke(); }
-function drawStroke(s) {
+function drawStroke(s, from = 0) {
   const pts = s.pts; ctx.lineCap = ctx.lineJoin = 'round'; ctx.strokeStyle = s.c;
   if (s.t === 'hl') { // un seul tracé pour que la transparence ne s'additionne pas
     ctx.globalAlpha = .35; ctx.lineWidth = s.w * 4; ctx.beginPath(); ctx.moveTo(pts[0], pts[1]);
@@ -253,7 +253,7 @@ function drawStroke(s) {
     if (pts.length === 3) ctx.lineTo(pts[0] + .1, pts[1]);
     ctx.stroke(); ctx.globalAlpha = 1; return;
   }
-  for (let i = 0; i < pts.length; i += 3) { // épaisseur selon la pression du stylet
+  for (let i = from; i < pts.length; i += 3) { // épaisseur selon la pression du stylet
     const j = Math.max(0, i - 3); ctx.lineWidth = s.w * (0.4 + pts[i + 2]);
     ctx.beginPath(); ctx.moveTo(pts[j], pts[j + 1]); ctx.lineTo(pts[i] + (i === j ? .1 : 0), pts[i + 1]); ctx.stroke();
   }
@@ -284,7 +284,9 @@ cv.addEventListener('pointerdown', e => {
   if (e.pointerType === 'pen') penSeen = true;
   if (penSeen && e.pointerType === 'touch') return; // repose-paume : le doigt ne dessine plus dès qu'un stylet a servi
   if (e.pointerType === 'touch' && bigContact(e)) return; // stylet non actif : on écarte au moins les gros contacts (paume)
-  if (cur) return; // un seul trait à la fois
+  // un seul trait à la fois ; si un trait de stylet est resté ouvert (lever du stylet perdu), on le termine au lieu de bloquer
+  if (cur && (e.pointerType !== 'pen' || cur.touch)) return;
+  if (cur) end({ pointerId: cur.id });
   cv.setPointerCapture(e.pointerId); undo.push(page().strokes.slice()); if (undo.length > 50) undo.shift();
   const [x, y] = pos(e);
   const touch = e.pointerType === 'touch';
@@ -294,12 +296,13 @@ cv.addEventListener('pointerdown', e => {
 });
 cv.addEventListener('pointermove', e => {
   if (!cur || cur.id !== e.pointerId) return;
+  const from = cur.pts ? cur.pts.length : 0;
   for (const ev of e.getCoalescedEvents?.() || [e]) {
     const [x, y] = pos(ev);
     if (cur.erasing) erase(x, y); else cur.pts.push(x, y, ev.pointerType === 'pen' ? ev.pressure : .6);
   }
-  // shortcut: redessine toute la page à chaque mouvement, passer à un 2e canvas si ça rame sur les pages très remplies
-  if (!cur.erasing) render();
+  // on ne dessine que les nouveaux bouts du trait (redessiner toute la page ralentissait le stylet) ; le surligneur doit tout redessiner pour sa transparence
+  if (cur.t === 'hl') render(); else if (!cur.erasing) drawStroke(cur, from);
 });
 const end = e => {
   if (!cur || cur.id !== e.pointerId) return; // la paume qui se lève ne coupe plus le trait du stylet
@@ -307,6 +310,8 @@ const end = e => {
   cur = null; changed();
 };
 cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+// Sur tablette, bloque les gestes du système (double-tap, appui long) qui avalaient le début d'un trait sur deux
+for (const t of ['touchstart', 'touchmove']) cv.addEventListener(t, e => e.preventDefault(), { passive: false });
 
 function $(s) { return document.querySelector(s); }
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js');
