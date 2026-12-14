@@ -44,13 +44,30 @@
   #rail { position: absolute; right: 6px; top: 58px; bottom: 10px; width: 34px; border-radius: 17px; background: #2f3a4a22; touch-action: none; }
   #thumb { position: absolute; left: 3px; right: 3px; border-radius: 14px; background: #2f3a4a; }
   canvas { background: #fff; box-shadow: 0 4px 16px rgba(0,0,0,.18); flex: none; }
+  #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #2f3a4a; color: #fff; padding: 10px 16px; border-radius: 12px; z-index: 9; max-width: 90%; text-align: center; }
+
+  /* Mon écriture (police) */
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  #fontView { padding: 16px; max-width: 1100px; margin: auto; }
+  #fontView p { color: #6b6457; margin: 4px 0 16px; }
+  #glyphs { display: grid; grid-template-columns: repeat(auto-fill, 124px); gap: 10px; justify-content: center; }
+  .cell { position: relative; }
+  .cell canvas { width: 124px; height: 144px; border-radius: 8px; box-shadow: 0 2px 6px rgba(0,0,0,.12); touch-action: none; display: block; }
+  .cell button { position: absolute; top: 2px; right: 2px; min-width: 32px; min-height: 32px; padding: 0; background: #0000; color: #8a8273; }
 </style>
 </head>
 <body>
 
 <section id="home">
-  <h1>Mes cahiers</h1>
+  <div class="top"><h1>Mes cahiers</h1><button id="openFont">✍️ Mon écriture</button></div>
   <div id="shelf"></div>
+</section>
+
+<section id="fontView" class="hidden">
+  <div class="top"><h1>Mon écriture</h1><button id="closeFont">◀ Retour</button></div>
+  <p>Écris chaque caractère une fois dans sa case, posé sur la ligne du bas (le pointillé du milieu = hauteur d'un « a »). ↺ pour recommencer une case.
+     Ensuite, active ✨ dans un cahier : chaque mot que tu écris est reconnu puis recopié avec ces lettres. Il faut internet (la reconnaissance passe par Google).</p>
+  <div id="glyphs"></div>
 </section>
 
 <section id="book" class="hidden">
@@ -69,12 +86,14 @@
     <span id="pageNum"></span>
     <button id="next" aria-label="Page suivante (en crée une à la fin)">›</button>
     <button id="delPage" aria-label="Supprimer la page">🗑️</button>
+    <button id="neat" aria-pressed="false" aria-label="Recopier mes mots avec ma police">✨</button>
     <button id="pdf" aria-label="Exporter en PDF">📄</button>
   </div>
   <div id="palette" class="hidden"></div>
   <div id="stage"><canvas id="cv"></canvas></div>
   <div id="rail" aria-label="Monter / descendre dans la page"><div id="thumb"></div></div>
 </section>
+<div id="toast" class="hidden" role="status"></div>
 
 <script>
 // ---------- Stockage (IndexedDB : un enregistrement par cahier) ----------
@@ -95,7 +114,7 @@ navigator.storage?.persist?.(); // demande au navigateur de ne pas effacer les c
 // ---------- Accueil ----------
 const COVERS = ['#c0504d', '#3f7cac', '#5a9367', '#8e6bb5', '#d98b3a', '#2f3a4a'];
 async function showHome() {
-  $('#book').classList.add('hidden'); $('#home').classList.remove('hidden');
+  flushNeat(); $('#book').classList.add('hidden'); $('#fontView').classList.add('hidden'); $('#home').classList.remove('hidden');
   const books = (await allBooks()).sort((a, b) => b.updated - a.updated);
   const shelf = $('#shelf'); shelf.innerHTML = '';
   for (const b of books) {
@@ -192,7 +211,7 @@ function openBook(b) {
   goPage(0); fit();
 }
 function goPage(i) {
-  pageIx = Math.max(0, Math.min(i, book.pages.length - 1)); undo = []; stage.scrollTop = 0; placeThumb();
+  flushNeat(); pageIx = Math.max(0, Math.min(i, book.pages.length - 1)); undo = []; stage.scrollTop = 0; placeThumb();
   $('#pageNum').textContent = `${pageIx + 1} / ${book.pages.length}`; render();
 }
 function changed() { render(); save(); }
@@ -289,6 +308,7 @@ cv.addEventListener('pointerdown', e => {
   if (cur) end({ pointerId: cur.id });
   cv.setPointerCapture(e.pointerId); undo.push(page().strokes.slice()); if (undo.length > 50) undo.shift();
   const [x, y] = pos(e);
+  beforeStroke(x, y);
   const touch = e.pointerType === 'touch';
   if (tool === 'eraser') { cur = { id: e.pointerId, touch, erasing: true }; erase(x, y); return; }
   cur = { id: e.pointerId, touch, t: tool, c: color, w: SIZES[sizeIx][1], pts: [x, y, e.pointerType === 'pen' ? e.pressure : .6] };
@@ -306,12 +326,135 @@ cv.addEventListener('pointermove', e => {
 });
 const end = e => {
   if (!cur || cur.id !== e.pointerId) return; // la paume qui se lève ne coupe plus le trait du stylet
-  if (!cur.erasing) { delete cur.id; delete cur.touch; page().strokes.push(cur); }
+  if (!cur.erasing) { delete cur.id; delete cur.touch; page().strokes.push(cur); if (neatOn && cur.t === 'pen') queueNeat(cur); }
   cur = null; changed();
 };
 cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
 // Sur tablette, bloque les gestes du système (double-tap, appui long) qui avalaient le début d'un trait sur deux
 for (const t of ['touchstart', 'touchmove']) cv.addEventListener(t, e => e.preventDefault(), { passive: false });
+
+// ---------- Ma police : un modèle de chaque caractère, écrit une fois ----------
+const CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789éèêëàâçùûôîï.,;:!?\'-()';
+const CELL_W = 120, CELL_H = 140, BASE = 95, XH = 40; // dans une case : ligne de base à 95, hauteur d'un « a » = 40
+let police = JSON.parse(localStorage.getItem('police') || '{}'); // { caractère: [traits en coordonnées de case] }
+const savePolice = () => localStorage.setItem('police', JSON.stringify(police));
+
+function glyph(ch) { // modèle normalisé : 1 = hauteur d'un « a », y = 0 sur la ligne de base
+  const st = police[ch]; if (!st || !st.length) return null;
+  let minX = Infinity, maxX = -Infinity;
+  for (const p of st) for (let i = 0; i < p.length; i += 3) { minX = Math.min(minX, p[i]); maxX = Math.max(maxX, p[i]); }
+  return { w: (maxX - minX) / XH, s: st.map(p => p.map((v, i) => i % 3 === 0 ? (v - minX) / XH : i % 3 === 1 ? (v - BASE) / XH : v)) };
+}
+function layoutWord(text) { // texte -> traits normalisés, ou null s'il manque une lettre
+  const out = []; let x = 0, missing = null;
+  for (const ch of text) {
+    if (ch === ' ') { x += 0.7; continue; }
+    const g = glyph(ch); if (!g) { missing = missing || ch; continue; }
+    for (const p of g.s) out.push(p.map((v, i) => i % 3 === 0 ? v + x : v));
+    x += g.w + 0.22;
+  }
+  return { strokes: out, missing };
+}
+
+function openFont() {
+  $('#home').classList.add('hidden'); $('#fontView').classList.remove('hidden');
+  const grid = $('#glyphs'); if (grid.children.length) return;
+  const dpr = devicePixelRatio || 1;
+  for (const ch of CHARS) {
+    const cell = document.createElement('div'); cell.className = 'cell';
+    const c = document.createElement('canvas'); c.width = CELL_W * dpr; c.height = CELL_H * dpr;
+    c.setAttribute('aria-label', 'Case pour « ' + ch + ' »');
+    const g = c.getContext('2d'), k = c.width / CELL_W;
+    const draw = () => {
+      g.setTransform(k, 0, 0, k, 0, 0); g.fillStyle = '#fff'; g.fillRect(0, 0, CELL_W, CELL_H);
+      g.strokeStyle = '#b9d3ee'; g.lineWidth = 1; g.setLineDash([]); g.beginPath(); g.moveTo(0, BASE); g.lineTo(CELL_W, BASE); g.stroke();
+      g.setLineDash([4, 4]); g.beginPath(); g.moveTo(0, BASE - XH); g.lineTo(CELL_W, BASE - XH); g.moveTo(0, BASE - 2 * XH); g.lineTo(CELL_W, BASE - 2 * XH); g.stroke(); g.setLineDash([]);
+      g.fillStyle = '#c9c2b4'; g.font = '16px system-ui'; g.fillText(ch, 6, 18);
+      g.strokeStyle = '#1b1b1b'; g.lineCap = g.lineJoin = 'round';
+      for (const p of police[ch] || []) for (let i = 0; i < p.length; i += 3) {
+        const j = Math.max(0, i - 3); g.lineWidth = 3 * (0.4 + p[i + 2]);
+        g.beginPath(); g.moveTo(p[j], p[j + 1]); g.lineTo(p[i] + (i === j ? .1 : 0), p[i + 1]); g.stroke();
+      }
+    };
+    let st = null;
+    const at = e => { const r = c.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * CELL_W, (e.clientY - r.top) / r.height * CELL_H, e.pointerType === 'pen' ? e.pressure : .6]; };
+    c.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'pen') penSeen = true;
+      if (st || (penSeen && e.pointerType === 'touch')) return;
+      c.setPointerCapture(e.pointerId); st = { id: e.pointerId, p: at(e) };
+    });
+    c.addEventListener('pointermove', e => { if (st && st.id === e.pointerId) { st.p.push(...at(e)); (police[ch] = police[ch] || []); draw(); drawLive(); } });
+    const drawLive = () => { const p = st.p; g.lineWidth = 3; g.beginPath(); g.moveTo(p[0], p[1]); for (let i = 3; i < p.length; i += 3) g.lineTo(p[i], p[i + 1]); g.stroke(); };
+    const up = e => { if (!st || st.id !== e.pointerId) return; (police[ch] = police[ch] || []).push(st.p.map(v => Math.round(v * 10) / 10)); st = null; savePolice(); draw(); };
+    c.addEventListener('pointerup', up); c.addEventListener('pointercancel', up);
+    for (const t of ['touchstart', 'touchmove']) c.addEventListener(t, e => e.preventDefault(), { passive: false });
+    const reset = document.createElement('button'); reset.textContent = '↺'; reset.setAttribute('aria-label', 'Recommencer « ' + ch + ' »');
+    reset.onclick = () => { delete police[ch]; savePolice(); draw(); };
+    cell.append(c, reset); grid.append(cell); draw();
+  }
+}
+$('#openFont').onclick = openFont;
+$('#closeFont').onclick = showHome;
+
+// ---------- ✨ Recopie : mot reconnu puis réécrit avec ma police ----------
+let neatOn = localStorage.getItem('neat') === '1', pending = [], pendingPage = null, neatT;
+$('#neat').setAttribute('aria-pressed', neatOn);
+$('#neat').onclick = () => {
+  if (!neatOn && !Object.keys(police).length) { toast('Écris d’abord ton alphabet dans « ✍️ Mon écriture » (page d’accueil).'); return; }
+  neatOn = !neatOn; localStorage.setItem('neat', neatOn ? '1' : '0'); $('#neat').setAttribute('aria-pressed', neatOn);
+  toast(neatOn ? 'Recopie activée : écris un mot puis lève le stylet.' : 'Recopie désactivée.');
+};
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.add('hidden'), 2600); }
+const bbox = strokes => {
+  let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
+  for (const s of strokes) for (let i = 0; i < s.pts.length; i += 3) { a = Math.min(a, s.pts[i]); c = Math.max(c, s.pts[i]); b = Math.min(b, s.pts[i + 1]); d = Math.max(d, s.pts[i + 1]); }
+  return { x0: a, y0: b, x1: c, y1: d };
+};
+function queueNeat(s) { pending.push(s); pendingPage = page(); clearTimeout(neatT); neatT = setTimeout(flushNeat, 1000); }
+function beforeStroke(x, y) { // nouveau trait : si c'est une autre ligne (ou loin à gauche), le mot d'avant est fini
+  clearTimeout(neatT); if (!pending.length) return;
+  const b = bbox(pending);
+  if (Math.abs(y - (b.y0 + b.y1) / 2) > 32 || x < b.x0 - 40) flushNeat();
+}
+async function flushNeat() {
+  clearTimeout(neatT); if (!pending.length) return;
+  const group = pending, pg = pendingPage; pending = [];
+  let text;
+  try {
+    const ink = group.map(s => { const xs = [], ys = [], ts = [];
+      for (let i = 0; i < s.pts.length; i += 3) { xs.push(Math.round(s.pts[i])); ys.push(Math.round(s.pts[i + 1])); ts.push(i * 5); }
+      return [xs, ys, ts]; });
+    const r = await fetch('https://inputtools.google.com/request?ime=handwriting&app=mobilesearch&cs=1&oe=UTF-8', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ options: 'enable_pre_space', requests: [{ writing_guide: { writing_area_width: W, writing_area_height: H }, language: 'fr', ink }] }) });
+    const j = await r.json();
+    if (j[0] !== 'SUCCESS') throw 0;
+    text = (j[1][0][1][0] || '').trim();
+  } catch { toast('Pas de connexion : mot gardé tel que tu l’as écrit.'); return; }
+  if (!text) return;
+  const { strokes, missing } = layoutWord(text);
+  if (missing) { toast(`« ${missing} » n’est pas encore dans ta police : mot gardé tel quel.`); return; }
+  if (!group.every(s => pg.strokes.includes(s))) return; // effacé ou annulé entre-temps
+  // place le mot : même taille que l'original sur papier blanc, taille régulière posée sur la ligne sinon
+  const b = bbox(group); let n0 = Infinity, n1 = -Infinity;
+  for (const p of strokes) for (let i = 1; i < p.length; i += 3) { n0 = Math.min(n0, p[i]); n1 = Math.max(n1, p[i]); }
+  const natural = (b.y1 - b.y0) / Math.max(n1 - n0, .5), base0 = b.y1 - natural * n1;
+  let unit = natural, base = base0;
+  if (pg.paper === 'lines') { unit = 15; base = 140 + 40 * Math.max(0, Math.round((base0 - 140) / 40)); }
+  if (pg.paper === 'grid') { unit = 12; base = 25 * Math.round(base0 / 25); }
+  const model = group[0];
+  const fresh = strokes.map(p => ({ t: 'pen', c: model.c, w: model.w,
+    pts: p.map((v, i) => i % 3 === 0 ? Math.round((b.x0 + v * unit) * 10) / 10 : i % 3 === 1 ? Math.round((base + v * unit) * 10) / 10 : v) }));
+  if (pg === page()) { undo.push(pg.strokes.slice()); if (undo.length > 50) undo.shift(); } // ↶ remet l'écriture d'origine
+  pg.strokes = pg.strokes.filter(s => !group.includes(s)).concat(fresh);
+  if (pg === page()) render(); save();
+}
+{ // auto-vérif de la mise en page des lettres
+  const keep = police; police = { a: [[0, 95, .5, 40, 55, .5]], b: [[0, 15, .5, 20, 95, .5]] };
+  const r = layoutWord('ab a'), r2 = layoutWord('ax');
+  console.assert(r.strokes.length === 3 && !r.missing && r.strokes[1][0] === 1.22 && r2.missing === 'x', 'layoutWord');
+  police = keep;
+}
 
 function $(s) { return document.querySelector(s); }
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js');
