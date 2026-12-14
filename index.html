@@ -38,6 +38,7 @@
   #palette .dot[aria-pressed="true"] { background: #ffffff2e; }
   #title { color: #fff; font-weight: 600; font-size: 14px; margin-right: auto; padding: 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 40px; }
   #pageNum { color: #fff; font-size: 13px; min-width: 40px; text-align: center; flex: none; }
+  #stage, #stage * { touch-action: none; } /* le défilement du navigateur volait les traits du stylet */
   #stage { flex: 1; overflow: auto; display: flex; justify-content: center; padding: 12px; }
   canvas { background: #fff; box-shadow: 0 4px 16px rgba(0,0,0,.18); flex: none; }
 </style>
@@ -168,15 +169,23 @@ $('#delPage').onclick = () => {
 // Pendant l'écriture (stylet posé ou levé depuis moins de 1,5 s), la paume est ignorée.
 const stage = $('#stage');
 const writing = () => penDown || Date.now() - lastPen < 1500;
+// Défilement seulement à DEUX doigts : une paume posée avant le stylet faisait monter/descendre la page.
+const touches = new Map(), bigContact = e => Math.max(e.width || 0, e.height || 0) > 40; // > 40 px = paume
+const midY = () => [...touches.values()].reduce((a, y) => a + y, 0) / touches.size;
 stage.addEventListener('pointerdown', e => {
-  if (e.pointerType !== 'touch' || writing() || (!penSeen && e.target === cv)) return;
-  drag = { id: e.pointerId, y: e.clientY, top: stage.scrollTop };
+  if (e.pointerType !== 'touch') return;
+  touches.set(e.pointerId, e.clientY);
+  // 2e doigt pendant un trait fait au doigt : c'était un début de défilement, on annule ce trait
+  if (touches.size === 2 && cur && cur.touch) { page().strokes = undo.pop(); cur = null; render(); }
+  drag = touches.size === 2 && !cur && !writing() && !bigContact(e) ? { y: midY(), top: stage.scrollTop } : null;
 });
 stage.addEventListener('pointermove', e => {
-  if (drag && drag.id === e.pointerId && !writing()) stage.scrollTop = drag.top - (e.clientY - drag.y);
+  if (!touches.has(e.pointerId)) return;
+  touches.set(e.pointerId, e.clientY);
+  if (drag && touches.size === 2 && !writing()) stage.scrollTop = drag.top - (midY() - drag.y);
 });
-addEventListener('pointerup', e => { if (drag && drag.id === e.pointerId) drag = null; });
-addEventListener('pointercancel', e => { if (drag && drag.id === e.pointerId) drag = null; });
+const untouch = e => { touches.delete(e.pointerId); drag = null; };
+addEventListener('pointerup', untouch); addEventListener('pointercancel', untouch);
 
 function openBook(b) {
   book = b; $('#title').textContent = b.name;
@@ -275,11 +284,13 @@ cv.addEventListener('pointerdown', e => {
   e.preventDefault(); $('#palette').classList.add('hidden');
   if (e.pointerType === 'pen') { penSeen = penDown = true; drag = null; }
   if (penSeen && e.pointerType === 'touch') return; // repose-paume : le doigt ne dessine plus dès qu'un stylet a servi
+  if (e.pointerType === 'touch' && bigContact(e)) return; // stylet non actif : on écarte au moins les gros contacts (paume)
   if (cur) return; // un seul trait à la fois
   cv.setPointerCapture(e.pointerId); undo.push(page().strokes.slice()); if (undo.length > 50) undo.shift();
   const [x, y] = pos(e);
-  if (tool === 'eraser') { cur = { id: e.pointerId, erasing: true }; erase(x, y); return; }
-  cur = { id: e.pointerId, t: tool, c: color, w: SIZES[sizeIx][1], pts: [x, y, e.pointerType === 'pen' ? e.pressure : .6] };
+  const touch = e.pointerType === 'touch';
+  if (tool === 'eraser') { cur = { id: e.pointerId, touch, erasing: true }; erase(x, y); return; }
+  cur = { id: e.pointerId, touch, t: tool, c: color, w: SIZES[sizeIx][1], pts: [x, y, e.pointerType === 'pen' ? e.pressure : .6] };
   render();
 });
 cv.addEventListener('pointermove', e => {
@@ -294,7 +305,7 @@ cv.addEventListener('pointermove', e => {
 const end = e => {
   if (e.pointerType === 'pen') { penDown = false; lastPen = Date.now(); }
   if (!cur || cur.id !== e.pointerId) return; // la paume qui se lève ne coupe plus le trait du stylet
-  if (!cur.erasing) { delete cur.id; page().strokes.push(cur); }
+  if (!cur.erasing) { delete cur.id; delete cur.touch; page().strokes.push(cur); }
   cur = null; changed();
 };
 cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
