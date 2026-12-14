@@ -44,6 +44,7 @@
   #rail { position: absolute; right: 6px; top: 58px; bottom: 10px; width: 34px; border-radius: 17px; background: #2f3a4a22; touch-action: none; }
   #thumb { position: absolute; left: 3px; right: 3px; border-radius: 14px; background: #2f3a4a; }
   canvas { background: #fff; box-shadow: 0 4px 16px rgba(0,0,0,.18); flex: none; }
+  #ring { position: fixed; border: 2px solid #2f3a4a; border-radius: 50%; background: #ffffff66; pointer-events: none; transform: translate(-50%, -50%); z-index: 4; }
   #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #2f3a4a; color: #fff; padding: 10px 16px; border-radius: 12px; z-index: 9; max-width: 90%; text-align: center; }
 
   /* Mon écriture (police) */
@@ -93,6 +94,7 @@
   <div id="stage"><canvas id="cv"></canvas></div>
   <div id="rail" aria-label="Monter / descendre dans la page"><div id="thumb"></div></div>
 </section>
+<div id="ring" class="hidden"></div>
 <div id="toast" class="hidden" role="status"></div>
 
 <script>
@@ -173,6 +175,7 @@ COLORS.forEach((c, i) => {
 });
 document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => {
   tool = b.dataset.tool; document.querySelectorAll('[data-tool]').forEach(x => x.setAttribute('aria-pressed', x === b));
+  $('#ring').classList.add('hidden');
 });
 $('#size').onclick = () => {
   sizeIx = (sizeIx + 1) % SIZES.length; $('#size').textContent = SIZES[sizeIx][2];
@@ -293,16 +296,41 @@ function distSeg(px, py, ax, ay, bx, by) {
   return Math.hypot(px - ax - t * dx, py - ay - t * dy);
 }
 console.assert(distSeg(5, 5, 0, 0, 10, 0) === 5 && distSeg(-3, 4, 0, 0, 10, 0) === 5 && distSeg(1, 1, 1, 1, 1, 1) === 0, 'distSeg');
-function erase(x, y) {
-  const r = 14, keep = page().strokes.filter(s => {
-    for (let i = 0; i < s.pts.length; i += 3) {
-      const j = Math.max(0, i - 3);
-      if (distSeg(x, y, s.pts[j], s.pts[j + 1], s.pts[i], s.pts[i + 1]) < r + s.w) return false;
+// Gomme ronde : n'efface que ce qui est sous le rond (rayon selon le bouton d'épaisseur)
+const ERASE_R = [10, 22, 45], eraseR = () => ERASE_R[sizeIx];
+function cutStroke(s, x, y, r) { // renvoie le trait tel quel, ou ses morceaux restants hors du rond
+  const p = s.pts, half = s.t === 'hl' ? s.w * 2 : s.w / 2;
+  let hit = false;
+  for (let i = 0; i < p.length && !hit; i += 3) { const j = Math.max(0, i - 3); hit = distSeg(x, y, p[j], p[j + 1], p[i], p[i + 1]) < r + half; }
+  if (!hit) return [s];
+  const pieces = []; let piece = [];
+  const keep = (px, py, pp) => {
+    if (Math.hypot(px - x, py - y) < r + half) { if (piece.length >= 6) pieces.push({ ...s, pts: piece }); piece = []; }
+    else piece.push(px, py, pp);
+  };
+  for (let i = 0; i < p.length; i += 3) {
+    if (i) { // points intermédiaires tous les 2 px, sinon un trait rapide passerait à travers le rond
+      const n = Math.floor(Math.hypot(p[i] - p[i - 3], p[i + 1] - p[i - 2]) / 2);
+      for (let k = 1; k < n; k++) { const t = k / n; keep(p[i - 3] + (p[i] - p[i - 3]) * t, p[i - 2] + (p[i + 1] - p[i - 2]) * t, p[i - 1] + (p[i + 2] - p[i - 1]) * t); }
     }
-    return true;
-  });
-  if (keep.length !== page().strokes.length) { page().strokes = keep; render(); }
+    keep(p[i], p[i + 1], p[i + 2]);
+  }
+  if (piece.length >= 6) pieces.push({ ...s, pts: piece });
+  return pieces;
 }
+{ const cut = cutStroke({ t: 'pen', w: 2, pts: [0, 0, .5, 100, 0, .5] }, 50, 0, 10);
+  console.assert(cut.length === 2 && cut[0].pts.at(-3) < 40 && cut[1].pts[0] > 60, 'cutStroke'); }
+function erase(x, y) {
+  const before = page().strokes, after = before.flatMap(s => cutStroke(s, x, y, eraseR()));
+  if (after.length !== before.length || after.some((s, i) => s !== before[i])) { page().strokes = after; render(); }
+}
+function showRing(e) { // rond qui suit le stylet (aussi quand il survole l'écran)
+  const ring = $('#ring'); if (tool !== 'eraser') return ring.classList.add('hidden');
+  const d = 2 * eraseR() * cv.getBoundingClientRect().width / W;
+  Object.assign(ring.style, { left: e.clientX + 'px', top: e.clientY + 'px', width: d + 'px', height: d + 'px' });
+  ring.classList.remove('hidden');
+}
+cv.addEventListener('pointerleave', () => $('#ring').classList.add('hidden'));
 
 // ---------- Saisie stylet / doigt ----------
 const pos = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H]; };
@@ -315,7 +343,7 @@ cv.addEventListener('pointerdown', e => {
   if (cur && (e.pointerType !== 'pen' || cur.touch)) return;
   if (cur) end({ pointerId: cur.id });
   cv.setPointerCapture(e.pointerId); undo.push(page().strokes.slice()); if (undo.length > 50) undo.shift();
-  const [x, y] = pos(e);
+  const [x, y] = pos(e); showRing(e);
   beforeStroke(x, y);
   const touch = e.pointerType === 'touch';
   if (tool === 'eraser') { cur = { id: e.pointerId, touch, erasing: true }; erase(x, y); return; }
@@ -323,6 +351,7 @@ cv.addEventListener('pointerdown', e => {
   render();
 });
 cv.addEventListener('pointermove', e => {
+  if (!(penSeen && e.pointerType === 'touch')) showRing(e);
   if (!cur || cur.id !== e.pointerId) return;
   const from = cur.pts ? cur.pts.length : 0;
   for (const ev of e.getCoalescedEvents?.() || [e]) {
