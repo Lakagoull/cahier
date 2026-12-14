@@ -112,6 +112,8 @@ const delBook = id => tx('readwrite', s => s.delete(id));
 navigator.storage?.persist?.(); // demande au navigateur de ne pas effacer les cahiers
 
 // ---------- Accueil ----------
+let lastLong = 0; // le doigt qui se lève après un appui long ne doit pas « cliquer » sur ce qui est dessous
+addEventListener('click', e => { if (Date.now() - lastLong < 1500 && e.target.closest('#shelf')) { e.stopPropagation(); e.preventDefault(); } }, true);
 const COVERS = ['#c0504d', '#3f7cac', '#5a9367', '#8e6bb5', '#d98b3a', '#2f3a4a'];
 async function showHome() {
   flushNeat(); $('#book').classList.add('hidden'); $('#fontView').classList.add('hidden'); $('#home').classList.remove('hidden');
@@ -122,9 +124,15 @@ async function showHome() {
     el.className = 'cover'; el.style.background = b.color;
     el.innerHTML = `<b></b><small>${b.pages.length} page(s) — appui long pour supprimer</small>`;
     el.querySelector('b').textContent = b.name;
-    el.onclick = () => openBook(b);
-    el.oncontextmenu = async e => { e.preventDefault();
-      if (confirm(`Supprimer le cahier « ${b.name} » et toutes ses pages ?`)) { await delBook(b.id); showHome(); } };
+    // Appui long fait à la main : sur tablette le navigateur n'envoie pas de « clic droit »
+    let lp = null, long = false;
+    el.onpointerdown = e => { long = false; const x = e.clientX, y = e.clientY;
+      lp = setTimeout(async () => { long = true; lastLong = Date.now();
+        if (confirm(`Supprimer le cahier « ${b.name} » et toutes ses pages ?`)) { await delBook(b.id); showHome(); } }, 700);
+      el.onpointermove = m => { if (Math.hypot(m.clientX - x, m.clientY - y) > 12) clearTimeout(lp); }; };
+    el.onpointerup = el.onpointercancel = el.onpointerleave = () => clearTimeout(lp);
+    el.oncontextmenu = e => e.preventDefault();
+    el.onclick = () => { if (!long) openBook(b); };
     shelf.append(el);
   }
   const add = document.createElement('button');
