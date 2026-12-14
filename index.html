@@ -39,7 +39,10 @@
   #title { color: #fff; font-weight: 600; font-size: 14px; margin-right: auto; padding: 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 40px; }
   #pageNum { color: #fff; font-size: 13px; min-width: 40px; text-align: center; flex: none; }
   #stage, #stage * { touch-action: none; } /* le défilement du navigateur volait les traits du stylet */
-  #stage { flex: 1; overflow: auto; display: flex; justify-content: center; padding: 12px; }
+  #book { position: relative; }
+  #stage { flex: 1; overflow: hidden; display: flex; justify-content: center; padding: 12px 52px 12px 12px; }
+  #rail { position: absolute; right: 6px; top: 58px; bottom: 10px; width: 34px; border-radius: 17px; background: #2f3a4a22; touch-action: none; }
+  #thumb { position: absolute; left: 3px; right: 3px; border-radius: 14px; background: #2f3a4a; }
   canvas { background: #fff; box-shadow: 0 4px 16px rgba(0,0,0,.18); flex: none; }
 </style>
 </head>
@@ -70,6 +73,7 @@
   </div>
   <div id="palette" class="hidden"></div>
   <div id="stage"><canvas id="cv"></canvas></div>
+  <div id="rail" aria-label="Monter / descendre dans la page"><div id="thumb"></div></div>
 </section>
 
 <script>
@@ -122,7 +126,7 @@ const COLORS = ['#1b1b1b', '#1f4fd1', '#d12f2f', '#1f9a4a', '#f4d03f', '#ff8fc7'
 const SIZES = [['fin', 3, '•'], ['moyen', 6, '●'], ['épais', 12, '⬤']];
 const PAPERS = [['lines', '☰'], ['grid', '▦'], ['blank', '☐']];
 let book, pageIx = 0, tool = 'pen', color = COLORS[0], sizeIx = 0, undo = [], cur = null, scale = 1;
-let penSeen = false, penDown = false, lastPen = 0, drag = null;
+let penSeen = false;
 const page = () => book.pages[pageIx];
 
 // Couleurs dans une petite palette qui s'ouvre, pour garder la barre fine
@@ -165,27 +169,22 @@ $('#delPage').onclick = () => {
   if (!book.pages.length) book.pages.push({ paper: 'lines', strokes: [] });
   goPage(Math.min(pageIx, book.pages.length - 1)); save();
 };
-// Défilement au doigt fait à la main : le défilement natif annulait le trait du stylet dès que la paume touchait l'écran.
-// Pendant l'écriture (stylet posé ou levé depuis moins de 1,5 s), la paume est ignorée.
-const stage = $('#stage');
-const writing = () => penDown || Date.now() - lastPen < 1500;
-// Défilement seulement à DEUX doigts : une paume posée avant le stylet faisait monter/descendre la page.
-const touches = new Map(), bigContact = e => Math.max(e.width || 0, e.height || 0) > 40; // > 40 px = paume
-const midY = () => [...touches.values()].reduce((a, y) => a + y, 0) / touches.size;
-stage.addEventListener('pointerdown', e => {
-  if (e.pointerType !== 'touch') return;
-  touches.set(e.pointerId, e.clientY);
-  // 2e doigt pendant un trait fait au doigt : c'était un début de défilement, on annule ce trait
-  if (touches.size === 2 && cur && cur.touch) { page().strokes = undo.pop(); cur = null; render(); }
-  drag = touches.size === 2 && !cur && !writing() && !bigContact(e) ? { y: midY(), top: stage.scrollTop } : null;
-});
-stage.addEventListener('pointermove', e => {
-  if (!touches.has(e.pointerId)) return;
-  touches.set(e.pointerId, e.clientY);
-  if (drag && touches.size === 2 && !writing()) stage.scrollTop = drag.top - (midY() - drag.y);
-});
-const untouch = e => { touches.delete(e.pointerId); drag = null; };
-addEventListener('pointerup', untouch); addEventListener('pointercancel', untouch);
+// Curseur à droite pour monter/descendre : la page ne défile jamais sous la main ou le stylet (évite les erreurs)
+const stage = $('#stage'), rail = $('#rail'), thumb = $('#thumb');
+const bigContact = e => Math.max(e.width || 0, e.height || 0) > 40; // > 40 px = paume
+function placeThumb() {
+  const max = stage.scrollHeight - stage.clientHeight;
+  rail.classList.toggle('hidden', max <= 0); if (max <= 0) return;
+  const h = Math.max(50, rail.clientHeight * stage.clientHeight / stage.scrollHeight);
+  thumb.style.height = h + 'px'; thumb.style.top = (rail.clientHeight - h) * stage.scrollTop / max + 'px';
+}
+function railTo(e) {
+  const r = rail.getBoundingClientRect(), h = thumb.offsetHeight;
+  const t = Math.max(0, Math.min(1, (e.clientY - r.top - h / 2) / (r.height - h)));
+  stage.scrollTop = t * (stage.scrollHeight - stage.clientHeight); placeThumb();
+}
+rail.addEventListener('pointerdown', e => { rail.setPointerCapture(e.pointerId); railTo(e); });
+rail.addEventListener('pointermove', e => { if (rail.hasPointerCapture(e.pointerId)) railTo(e); });
 
 function openBook(b) {
   book = b; $('#title').textContent = b.name;
@@ -193,7 +192,7 @@ function openBook(b) {
   goPage(0); fit();
 }
 function goPage(i) {
-  pageIx = Math.max(0, Math.min(i, book.pages.length - 1)); undo = [];
+  pageIx = Math.max(0, Math.min(i, book.pages.length - 1)); undo = []; stage.scrollTop = 0; placeThumb();
   $('#pageNum').textContent = `${pageIx + 1} / ${book.pages.length}`; render();
 }
 function changed() { render(); save(); }
@@ -224,11 +223,11 @@ let saveT; function save() { book.updated = Date.now(); clearTimeout(saveT); sav
 addEventListener('pagehide', () => book && saveBook(book));
 
 function fit() {
-  const stage = $('#stage'), w = Math.min(stage.clientWidth - 32, (stage.clientHeight - 32) * W / H * 1.6, 1100);
+  const stage = $('#stage'), w = Math.min(stage.clientWidth - 64, (stage.clientHeight - 32) * W / H * 1.6, 1100);
   scale = w / W; const dpr = devicePixelRatio || 1;
   cv.style.width = w + 'px'; cv.style.height = w * H / W + 'px';
   cv.width = Math.round(w * dpr); cv.height = Math.round(w * H / W * dpr);
-  render();
+  render(); stage.scrollTop = 0; placeThumb();
 }
 addEventListener('resize', () => book && fit());
 
@@ -282,7 +281,7 @@ function erase(x, y) {
 const pos = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H]; };
 cv.addEventListener('pointerdown', e => {
   e.preventDefault(); $('#palette').classList.add('hidden');
-  if (e.pointerType === 'pen') { penSeen = penDown = true; drag = null; }
+  if (e.pointerType === 'pen') penSeen = true;
   if (penSeen && e.pointerType === 'touch') return; // repose-paume : le doigt ne dessine plus dès qu'un stylet a servi
   if (e.pointerType === 'touch' && bigContact(e)) return; // stylet non actif : on écarte au moins les gros contacts (paume)
   if (cur) return; // un seul trait à la fois
@@ -303,7 +302,6 @@ cv.addEventListener('pointermove', e => {
   if (!cur.erasing) render();
 });
 const end = e => {
-  if (e.pointerType === 'pen') { penDown = false; lastPen = Date.now(); }
   if (!cur || cur.id !== e.pointerId) return; // la paume qui se lève ne coupe plus le trait du stylet
   if (!cur.erasing) { delete cur.id; delete cur.touch; page().strokes.push(cur); }
   cur = null; changed();
