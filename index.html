@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#2f3a4a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon.svg">
+<title>Mon cahier</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; background: #e9e4da; color: #2f3a4a; }
+  button { font: inherit; border: 0; border-radius: 10px; padding: 10px 14px; background: #fff; color: inherit; cursor: pointer; min-width: 44px; min-height: 44px; }
+  button[aria-pressed="true"] { background: #2f3a4a; color: #fff; }
+  .hidden { display: none !important; }
+
+  /* Accueil */
+  #home { padding: 24px; max-width: 1100px; margin: auto; }
+  #home h1 { font-size: 28px; margin: 8px 0 24px; }
+  #shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 20px; }
+  .cover { aspect-ratio: 3/4; border-radius: 6px 14px 14px 6px; color: #fff; padding: 16px; display: flex; flex-direction: column; justify-content: space-between; text-align: left; box-shadow: inset 10px 0 0 rgba(0,0,0,.15), 0 6px 14px rgba(0,0,0,.15); }
+  .cover b { font-size: 20px; word-break: break-word; }
+  .cover small { opacity: .85; }
+  .new { background: transparent; border: 3px dashed #b9b1a2; color: #8a8273; font-size: 40px; box-shadow: none; justify-content: center; align-items: center; }
+
+  /* Cahier */
+  #book { height: 100%; display: flex; flex-direction: column; }
+  #bar { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; background: #2f3a4a; align-items: center; }
+  #bar .sep { width: 1px; align-self: stretch; background: #ffffff33; margin: 0 4px; }
+  .dot { width: 44px; padding: 0; display: grid; place-items: center; }
+  .dot i { width: 22px; height: 22px; border-radius: 50%; display: block; }
+  .dot[aria-pressed="true"] { background: #fff; outline: 3px solid #f4b740; }
+  #title { color: #fff; font-weight: 600; margin-right: auto; padding: 0 8px; }
+  #pageNum { color: #fff; min-width: 60px; text-align: center; }
+  #stage { flex: 1; overflow: auto; display: flex; justify-content: center; padding: 16px; touch-action: pan-y; }
+  canvas { background: #fff; box-shadow: 0 4px 16px rgba(0,0,0,.18); touch-action: none; }
+</style>
+</head>
+<body>
+
+<section id="home">
+  <h1>Mes cahiers</h1>
+  <div id="shelf"></div>
+</section>
+
+<section id="book" class="hidden">
+  <div id="bar">
+    <button id="back" aria-label="Retour aux cahiers">◀</button>
+    <span id="title"></span>
+    <button data-tool="pen" aria-pressed="true">✏️ Stylo</button>
+    <button data-tool="hl" aria-pressed="false">🖍️ Surligneur</button>
+    <button data-tool="eraser" aria-pressed="false">🧽 Gomme</button>
+    <span class="sep"></span>
+    <span id="colors"></span>
+    <span class="sep"></span>
+    <button id="size" aria-label="Épaisseur">Fin</button>
+    <button id="undo" aria-label="Annuler">↶</button>
+    <button id="paper" aria-label="Type de papier">Lignes</button>
+    <span class="sep"></span>
+    <button id="prev" aria-label="Page précédente">‹</button>
+    <span id="pageNum"></span>
+    <button id="next" aria-label="Page suivante (en crée une à la fin)">›</button>
+    <button id="delPage" aria-label="Supprimer la page">🗑️</button>
+  </div>
+  <div id="stage"><canvas id="cv"></canvas></div>
+</section>
+
+<script>
+// ---------- Stockage (IndexedDB : un enregistrement par cahier) ----------
+const dbp = new Promise((ok, ko) => {
+  const r = indexedDB.open('cahier', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('books', { keyPath: 'id' });
+  r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error);
+});
+const tx = async (mode, fn) => { const db = await dbp; return new Promise((ok, ko) => {
+  const t = db.transaction('books', mode), q = fn(t.objectStore('books'));
+  t.oncomplete = () => ok(q && q.result); t.onerror = () => ko(t.error);
+}); };
+const allBooks = () => tx('readonly', s => s.getAll());
+const saveBook = b => tx('readwrite', s => s.put(b));
+const delBook = id => tx('readwrite', s => s.delete(id));
+navigator.storage?.persist?.(); // demande au navigateur de ne pas effacer les cahiers
+
+// ---------- Accueil ----------
+const COVERS = ['#c0504d', '#3f7cac', '#5a9367', '#8e6bb5', '#d98b3a', '#2f3a4a'];
+async function showHome() {
+  $('#book').classList.add('hidden'); $('#home').classList.remove('hidden');
+  const books = (await allBooks()).sort((a, b) => b.updated - a.updated);
+  const shelf = $('#shelf'); shelf.innerHTML = '';
+  for (const b of books) {
+    const el = document.createElement('button');
+    el.className = 'cover'; el.style.background = b.color;
+    el.innerHTML = `<b></b><small>${b.pages.length} page(s) — appui long pour supprimer</small>`;
+    el.querySelector('b').textContent = b.name;
+    el.onclick = () => openBook(b);
+    el.oncontextmenu = async e => { e.preventDefault();
+      if (confirm(`Supprimer le cahier « ${b.name} » et toutes ses pages ?`)) { await delBook(b.id); showHome(); } };
+    shelf.append(el);
+  }
+  const add = document.createElement('button');
+  add.className = 'cover new'; add.textContent = '+'; add.setAttribute('aria-label', 'Nouveau cahier');
+  add.onclick = async () => {
+    const name = prompt('Nom du cahier ?', 'Nouveau cahier'); if (!name) return;
+    const b = { id: Date.now().toString(36), name, color: COVERS[books.length % COVERS.length],
+                updated: Date.now(), pages: [{ paper: 'lines', strokes: [] }] };
+    await saveBook(b); openBook(b);
+  };
+  shelf.append(add);
+}
+
+// ---------- Cahier ----------
+const W = 1000, H = 1414; // page A4 en unités logiques
+const cv = $('#cv'), ctx = cv.getContext('2d');
+const COLORS = ['#1b1b1b', '#1f4fd1', '#d12f2f', '#1f9a4a', '#f4d03f', '#ff8fc7'];
+const SIZES = [['Fin', 3], ['Moyen', 6], ['Épais', 12]];
+const PAPERS = [['lines', 'Lignes'], ['grid', 'Carreaux'], ['blank', 'Blanc']];
+let book, pageIx = 0, tool = 'pen', color = COLORS[0], sizeIx = 0, undo = [], cur = null, scale = 1, penSeen = false;
+const page = () => book.pages[pageIx];
+
+COLORS.forEach((c, i) => {
+  const b = document.createElement('button'); b.className = 'dot'; b.setAttribute('aria-label', 'Couleur ' + (i + 1));
+  b.setAttribute('aria-pressed', i === 0); b.innerHTML = `<i style="background:${c}"></i>`;
+  b.onclick = () => { color = c; document.querySelectorAll('.dot').forEach(d => d.setAttribute('aria-pressed', d === b)); };
+  $('#colors').append(b);
+});
+document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => {
+  tool = b.dataset.tool; document.querySelectorAll('[data-tool]').forEach(x => x.setAttribute('aria-pressed', x === b));
+});
+$('#size').onclick = () => { sizeIx = (sizeIx + 1) % SIZES.length; $('#size').textContent = SIZES[sizeIx][0]; };
+$('#back').onclick = showHome;
+$('#undo').onclick = () => { if (undo.length) { page().strokes = undo.pop(); changed(); } };
+$('#paper').onclick = () => {
+  const i = (PAPERS.findIndex(p => p[0] === page().paper) + 1) % PAPERS.length;
+  page().paper = PAPERS[i][0]; changed();
+};
+$('#prev').onclick = () => goPage(pageIx - 1);
+$('#next').onclick = () => {
+  if (pageIx === book.pages.length - 1) { book.pages.push({ paper: page().paper, strokes: [] }); save(); }
+  goPage(pageIx + 1);
+};
+$('#delPage').onclick = () => {
+  if (!confirm('Supprimer cette page ?')) return;
+  book.pages.splice(pageIx, 1);
+  if (!book.pages.length) book.pages.push({ paper: 'lines', strokes: [] });
+  goPage(Math.min(pageIx, book.pages.length - 1)); save();
+};
+// Quand on écrit au stylet, un balayage au doigt tourne les pages
+let swipeX = null;
+cv.addEventListener('touchstart', e => { swipeX = penSeen ? e.touches[0].clientX : null; }, { passive: true });
+cv.addEventListener('touchend', e => {
+  if (swipeX === null) return; const dx = e.changedTouches[0].clientX - swipeX;
+  if (Math.abs(dx) > 120) (dx < 0 ? $('#next') : $('#prev')).click();
+});
+
+function openBook(b) {
+  book = b; $('#title').textContent = b.name;
+  $('#home').classList.add('hidden'); $('#book').classList.remove('hidden');
+  goPage(0); fit();
+}
+function goPage(i) {
+  pageIx = Math.max(0, Math.min(i, book.pages.length - 1)); undo = [];
+  $('#pageNum').textContent = `${pageIx + 1} / ${book.pages.length}`; render();
+}
+function changed() { render(); save(); }
+let saveT; function save() { book.updated = Date.now(); clearTimeout(saveT); saveT = setTimeout(() => saveBook(book), 300); }
+addEventListener('pagehide', () => book && saveBook(book));
+
+function fit() {
+  const stage = $('#stage'), w = Math.min(stage.clientWidth - 32, (stage.clientHeight - 32) * W / H * 1.6, 1100);
+  scale = w / W; const dpr = devicePixelRatio || 1;
+  cv.style.width = w + 'px'; cv.style.height = w * H / W + 'px';
+  cv.width = Math.round(w * dpr); cv.height = Math.round(w * H / W * dpr);
+  render();
+}
+addEventListener('resize', () => book && fit());
+
+function render() {
+  const k = cv.width / W; ctx.setTransform(k, 0, 0, k, 0, 0);
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+  const p = page(); ctx.lineWidth = 1.2;
+  if (p.paper === 'lines') {
+    ctx.strokeStyle = '#b9d3ee'; for (let y = 140; y < H - 40; y += 40) line(0, y, W, y);
+    ctx.strokeStyle = '#f2a1a1'; line(110, 0, 110, H);
+  } else if (p.paper === 'grid') {
+    ctx.strokeStyle = '#dbe6f2'; for (let y = 0; y < H; y += 25) line(0, y, W, y); for (let x = 0; x < W; x += 25) line(x, 0, x, H);
+  }
+  for (const s of p.strokes) drawStroke(s);
+  if (cur) drawStroke(cur);
+}
+function line(a, b, c, d) { ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c, d); ctx.stroke(); }
+function drawStroke(s) {
+  const pts = s.pts; ctx.lineCap = ctx.lineJoin = 'round'; ctx.strokeStyle = s.c;
+  if (s.t === 'hl') { // un seul tracé pour que la transparence ne s'additionne pas
+    ctx.globalAlpha = .35; ctx.lineWidth = s.w * 4; ctx.beginPath(); ctx.moveTo(pts[0], pts[1]);
+    for (let i = 3; i < pts.length; i += 3) ctx.lineTo(pts[i], pts[i + 1]);
+    if (pts.length === 3) ctx.lineTo(pts[0] + .1, pts[1]);
+    ctx.stroke(); ctx.globalAlpha = 1; return;
+  }
+  for (let i = 0; i < pts.length; i += 3) { // épaisseur selon la pression du stylet
+    const j = Math.max(0, i - 3); ctx.lineWidth = s.w * (0.4 + pts[i + 2]);
+    ctx.beginPath(); ctx.moveTo(pts[j], pts[j + 1]); ctx.lineTo(pts[i] + (i === j ? .1 : 0), pts[i + 1]); ctx.stroke();
+  }
+}
+
+// Distance point-segment, pour la gomme
+function distSeg(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+  const t = L ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L)) : 0;
+  return Math.hypot(px - ax - t * dx, py - ay - t * dy);
+}
+console.assert(distSeg(5, 5, 0, 0, 10, 0) === 5 && distSeg(-3, 4, 0, 0, 10, 0) === 5 && distSeg(1, 1, 1, 1, 1, 1) === 0, 'distSeg');
+function erase(x, y) {
+  const r = 14, keep = page().strokes.filter(s => {
+    for (let i = 0; i < s.pts.length; i += 3) {
+      const j = Math.max(0, i - 3);
+      if (distSeg(x, y, s.pts[j], s.pts[j + 1], s.pts[i], s.pts[i + 1]) < r + s.w) return false;
+    }
+    return true;
+  });
+  if (keep.length !== page().strokes.length) { page().strokes = keep; render(); }
+}
+
+// ---------- Saisie stylet / doigt ----------
+const pos = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H]; };
+cv.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'pen') penSeen = true;
+  if (penSeen && e.pointerType === 'touch') return; // repose-paume : le doigt ne dessine plus dès qu'un stylet a servi
+  cv.setPointerCapture(e.pointerId); undo.push(page().strokes.slice()); if (undo.length > 50) undo.shift();
+  const [x, y] = pos(e);
+  if (tool === 'eraser') { cur = { erasing: true }; erase(x, y); return; }
+  cur = { t: tool, c: color, w: SIZES[sizeIx][1], pts: [x, y, e.pointerType === 'pen' ? e.pressure : .6] };
+  render();
+});
+cv.addEventListener('pointermove', e => {
+  if (!cur || !cv.hasPointerCapture(e.pointerId)) return;
+  for (const ev of e.getCoalescedEvents?.() || [e]) {
+    const [x, y] = pos(ev);
+    if (cur.erasing) erase(x, y); else cur.pts.push(x, y, ev.pointerType === 'pen' ? ev.pressure : .6);
+  }
+  // shortcut: redessine toute la page à chaque mouvement, passer à un 2e canvas si ça rame sur les pages très remplies
+  if (!cur.erasing) render();
+});
+const end = () => {
+  if (!cur) return;
+  if (!cur.erasing) page().strokes.push(cur);
+  cur = null; changed();
+};
+cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+
+function $(s) { return document.querySelector(s); }
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js');
+showHome();
+</script>
+</body>
+</html>

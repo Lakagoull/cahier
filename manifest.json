@@ -1,0 +1,9 @@
+{
+  "name": "Mon cahier",
+  "short_name": "Cahier",
+  "start_url": "./",
+  "display": "fullscreen",
+  "background_color": "#e9e4da",
+  "theme_color": "#2f3a4a",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}
